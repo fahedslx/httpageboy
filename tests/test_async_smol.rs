@@ -50,7 +50,7 @@ async fn strict_server_definition() -> Server {
   let mut server = common_server_definition(STRICT_SERVER_URL).await;
   server.set_request_line_limit(128);
   server.set_uri_limit(64);
-  server.set_max_headers(2);
+  server.set_max_headers(3);
   server.set_header_read_timeout(std::time::Duration::from_secs(1));
   server.set_body_read_timeout(std::time::Duration::from_secs(1));
   server
@@ -696,7 +696,7 @@ test_case! {
   #[smol_test]
   async test test_enforces_configured_header_count {
     boot_strict().await;
-    let request = b"GET /test HTTP/1.1\r\nHost: localhost\r\nX-A: a\r\nX-B: b\r\n\r\n";
+    let request = b"GET /test HTTP/1.1\r\nHost: localhost\r\nX-A: a\r\nX-B: b\r\nX-C: c\r\n\r\n";
     run_strict(request, b"HTTP/1.1 431 Request Header Fields Too Large").await;
   }
 
