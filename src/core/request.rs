@@ -199,7 +199,7 @@ fn parse_request_headers(
     if transfer_codings.len() != 1 || transfer_codings[0] != "chunked" {
       return Err(StatusCode::BadRequest);
     }
-    return Ok(BodyFraming::Chunked);
+    return Ok((headers, BodyFraming::Chunked));
   }
 
   let framing = match content_length {
