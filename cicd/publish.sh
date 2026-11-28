@@ -10,14 +10,16 @@ if [ -z "$CRATE_NAME" ] || [ -z "$CRATE_VERSION" ]; then
   exit 1
 fi
 
+if [ -n "$MODE" ] && [ "$MODE" != "--dry-run" ]; then
+  echo "Usage: sh cicd/publish.sh [--dry-run]"
+  exit 2
+fi
+
+sh cicd/test.sh
+
 if [ "$MODE" = "--dry-run" ]; then
   cargo publish --dry-run --features sync
   exit $?
-fi
-
-if [ -n "$MODE" ]; then
-  echo "Usage: sh cicd/publish.sh [--dry-run]"
-  exit 2
 fi
 
 STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -A 'pageboy-ci' "https://crates.io/api/v1/crates/$CRATE_NAME/$CRATE_VERSION")"
