@@ -3,18 +3,35 @@ pub const DEFAULT_BODY_LIMIT_BYTES: usize = 8 * 1024 * 1024;
 /// Default maximum request head size: 64 KiB.
 pub const DEFAULT_HEADER_LIMIT_BYTES: usize = 64 * 1024;
 /// Default maximum idle time while bytes of one request are being received.
-pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 500;
+pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 60_000;
 /// Default maximum total time to receive one complete request.
-pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
+pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 40;
 /// Default idle time between requests on one persistent HTTP connection.
-pub const DEFAULT_KEEP_ALIVE_TIMEOUT_SECS: u64 = 3;
+pub const DEFAULT_KEEP_ALIVE_TIMEOUT_SECS: u64 = 60;
 /// Default maximum number of HTTP requests handled on one connection.
 pub const DEFAULT_MAX_REQUESTS_PER_CONNECTION: usize = 20;
+/// Default maximum request-line size: 10 KiB.
+pub const DEFAULT_REQUEST_LINE_LIMIT_BYTES: usize = 10 * 1024;
+/// Default maximum request-target size: 8 KiB.
+pub const DEFAULT_URI_LIMIT_BYTES: usize = 8 * 1024;
+/// Default maximum number of request headers.
+pub const DEFAULT_MAX_HEADERS: usize = 100;
+/// Default maximum time to receive request headers.
+pub const DEFAULT_HEADER_READ_TIMEOUT_SECS: u64 = 10;
+/// Default maximum time to receive a request body.
+pub const DEFAULT_BODY_READ_TIMEOUT_SECS: u64 = 30;
+/// Default idle time between requests on one connection.
+pub const DEFAULT_CONNECTION_IDLE_TIMEOUT_SECS: u64 = 60;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RequestLimits {
   pub body_bytes: usize,
   pub header_bytes: usize,
+  pub request_line_bytes: usize,
+  pub uri_bytes: usize,
+  pub max_headers: usize,
+  pub header_read_timeout: std::time::Duration,
+  pub body_read_timeout: std::time::Duration,
   pub idle_timeout: std::time::Duration,
   pub request_timeout: std::time::Duration,
   pub keep_alive_timeout: std::time::Duration,
@@ -26,6 +43,11 @@ impl Default for RequestLimits {
     Self {
       body_bytes: DEFAULT_BODY_LIMIT_BYTES,
       header_bytes: DEFAULT_HEADER_LIMIT_BYTES,
+      request_line_bytes: DEFAULT_REQUEST_LINE_LIMIT_BYTES,
+      uri_bytes: DEFAULT_URI_LIMIT_BYTES,
+      max_headers: DEFAULT_MAX_HEADERS,
+      header_read_timeout: std::time::Duration::from_secs(DEFAULT_HEADER_READ_TIMEOUT_SECS),
+      body_read_timeout: std::time::Duration::from_secs(DEFAULT_BODY_READ_TIMEOUT_SECS),
       idle_timeout: std::time::Duration::from_millis(DEFAULT_IDLE_TIMEOUT_MS),
       request_timeout: std::time::Duration::from_secs(DEFAULT_REQUEST_TIMEOUT_SECS),
       keep_alive_timeout: std::time::Duration::from_secs(DEFAULT_KEEP_ALIVE_TIMEOUT_SECS),
@@ -61,29 +83,92 @@ enum BodyFraming {
   Chunked,
 }
 
-fn extract_body_headers(
-  raw: &str,
-) -> Result<BodyFraming, crate::core::status_code::StatusCode> {
+fn is_token_byte(byte: u8) -> bool {
+  byte.is_ascii_alphanumeric()
+    || matches!(byte, b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~')
+}
+
+fn parse_header_line(line: &str) -> Result<(String, String), crate::core::status_code::StatusCode> {
   use crate::core::status_code::StatusCode;
 
+  if line.starts_with(' ') || line.starts_with('\t') {
+    return Err(StatusCode::BadRequest);
+  }
+  let Some((name, value)) = line.split_once(':') else {
+    return Err(StatusCode::BadRequest);
+  };
+  if name.is_empty() || !name.bytes().all(is_token_byte) {
+    return Err(StatusCode::BadRequest);
+  }
+  if value.bytes().any(|byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f) {
+    return Err(StatusCode::BadRequest);
+  }
+  Ok((name.to_string(), value.trim_matches(|character| character == ' ' || character == '\t').to_string()))
+}
+
+fn parse_request_headers(
+  raw: &str,
+  limits: &RequestLimits,
+) -> Result<(Vec<(String, String)>, BodyFraming), crate::core::status_code::StatusCode> {
+  use crate::core::status_code::StatusCode;
+
+  let mut headers = Vec::new();
   let mut content_length: Option<usize> = None;
   let mut transfer_codings: Vec<String> = Vec::new();
+  let mut transfer_encoding_seen = false;
+  let mut host_count = 0usize;
 
-  for line in raw.split("\r\n").skip(1) {
+  let mut lines = raw.split("\r\n");
+  let request_line = lines.next().ok_or(StatusCode::BadRequest)?;
+  if request_line.is_empty() || request_line.len() > limits.request_line_bytes {
+    return Err(if request_line.len() > limits.request_line_bytes {
+      StatusCode::UriTooLong
+    } else {
+      StatusCode::BadRequest
+    });
+  }
+  let request_parts: Vec<&str> = request_line.split(' ').collect();
+  if request_parts.len() != 3
+    || request_parts.iter().any(|part| part.is_empty())
+    || request_line.bytes().any(|byte| byte.is_ascii_control() || byte == b'\t')
+    || !request_parts[0].bytes().all(is_token_byte)
+  {
+    return Err(StatusCode::BadRequest);
+  }
+  if request_parts[1].len() > limits.uri_bytes {
+    return Err(StatusCode::UriTooLong);
+  }
+  if request_parts[1].contains('#') {
+    return Err(StatusCode::BadRequest);
+  }
+  if request_parts[2] != "HTTP/1.1" {
+    return Err(StatusCode::HttpVersionNotSupported);
+  }
+
+  for line in lines {
     if line.is_empty() {
       break;
     }
-    let Some((name, value)) = line.split_once(':') else {
-      return Err(StatusCode::BadRequest);
-    };
+    if headers.len() >= limits.max_headers {
+      return Err(StatusCode::RequestHeaderFieldsTooLarge);
+    }
+    let (name, value) = parse_header_line(line)?;
+    headers.push((name.clone(), value.clone()));
 
     if name.eq_ignore_ascii_case("content-length") {
       if content_length.is_some() {
         return Err(StatusCode::BadRequest);
       }
-      let length = value.trim().parse::<usize>().map_err(|_| StatusCode::BadRequest)?;
+      if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(StatusCode::BadRequest);
+      }
+      let length = value.parse::<usize>().map_err(|_| StatusCode::BadRequest)?;
       content_length = Some(length);
     } else if name.eq_ignore_ascii_case("transfer-encoding") {
+      if transfer_encoding_seen {
+        return Err(StatusCode::BadRequest);
+      }
+      transfer_encoding_seen = true;
       for coding in value.split(',') {
         let coding = coding.trim();
         if coding.is_empty() {
@@ -91,7 +176,19 @@ fn extract_body_headers(
         }
         transfer_codings.push(coding.to_ascii_lowercase());
       }
+    } else if name.eq_ignore_ascii_case("host") {
+      host_count += 1;
+      if value.is_empty()
+        || value.contains(',')
+        || value.bytes().any(|byte| byte.is_ascii_whitespace())
+      {
+        return Err(StatusCode::BadRequest);
+      }
     }
+  }
+
+  if host_count != 1 {
+    return Err(StatusCode::BadRequest);
   }
 
   if content_length.is_some() && !transfer_codings.is_empty() {
@@ -100,15 +197,67 @@ fn extract_body_headers(
 
   if !transfer_codings.is_empty() {
     if transfer_codings.len() != 1 || transfer_codings[0] != "chunked" {
-      return Err(StatusCode::NotImplemented);
+      return Err(StatusCode::BadRequest);
     }
     return Ok(BodyFraming::Chunked);
   }
 
-  Ok(match content_length {
+  let framing = match content_length {
     Some(length) => BodyFraming::Length(length),
     None => BodyFraming::None,
-  })
+  };
+  Ok((headers, framing))
+}
+
+fn request_read_timeout(
+  limits: &RequestLimits,
+  started: Option<std::time::Instant>,
+  body_started: Option<std::time::Instant>,
+  keep_alive: bool,
+) -> std::time::Duration {
+  let Some(started_at) = started else {
+    return if keep_alive {
+      limits.idle_timeout.min(limits.keep_alive_timeout)
+    } else {
+      limits.idle_timeout
+    };
+  };
+
+  let request_left = limits
+    .request_timeout
+    .checked_sub(started_at.elapsed())
+    .unwrap_or_default();
+  let (phase_started, phase_limit) = match body_started {
+    Some(body_started) => (body_started, limits.body_read_timeout),
+    None => (started_at, limits.header_read_timeout),
+  };
+  let phase_left = phase_limit
+    .checked_sub(phase_started.elapsed())
+    .unwrap_or_default();
+  limits.idle_timeout.min(request_left.min(phase_left))
+}
+
+fn decode_percent_once(value: &str) -> Result<String, crate::core::status_code::StatusCode> {
+  use crate::core::status_code::StatusCode;
+
+  let bytes = value.as_bytes();
+  let mut decoded = Vec::with_capacity(bytes.len());
+  let mut index = 0;
+  while index < bytes.len() {
+    if bytes[index] != b'%' {
+      decoded.push(bytes[index]);
+      index += 1;
+      continue;
+    }
+    if index + 2 >= bytes.len() {
+      return Err(StatusCode::BadRequest);
+    }
+    let high = (bytes[index + 1] as char).to_digit(16).ok_or(StatusCode::BadRequest)? as u8;
+    let low = (bytes[index + 2] as char).to_digit(16).ok_or(StatusCode::BadRequest)? as u8;
+    decoded.push((high << 4) | low);
+    index += 3;
+  }
+  String::from_utf8(decoded).map_err(|_| StatusCode::BadRequest)
 }
 
 fn find_crlf(bytes: &[u8]) -> Option<usize> {
@@ -123,6 +272,17 @@ fn take_framed_request(
   use crate::core::status_code::StatusCode;
 
   let Some(separator) = buffer.windows(4).position(|window| window == b"\r\n\r\n") else {
+    if let Some(request_line_end) = find_crlf(buffer) {
+      if request_line_end > limits.request_line_bytes {
+        return Err(StatusCode::UriTooLong);
+      }
+    } else if buffer.len() > limits.request_line_bytes {
+      return Err(StatusCode::UriTooLong);
+    }
+    let completed_lines = buffer.windows(2).filter(|window| *window == b"\r\n").count();
+    if completed_lines.saturating_sub(1) > limits.max_headers {
+      return Err(StatusCode::RequestHeaderFieldsTooLarge);
+    }
     if buffer.len() > limits.header_bytes {
       return Err(StatusCode::RequestHeaderFieldsTooLarge);
     }
@@ -135,7 +295,7 @@ fn take_framed_request(
   }
 
   let head = std::str::from_utf8(&buffer[..separator]).map_err(|_| StatusCode::BadRequest)?;
-  let framing = extract_body_headers(head)?;
+  let (_, framing) = parse_request_headers(head, limits)?;
 
   match framing {
     BodyFraming::None => {
@@ -222,11 +382,21 @@ fn take_framed_request(
 
             let trailer = std::str::from_utf8(&buffer[cursor..cursor + trailer_len])
               .map_err(|_| StatusCode::BadRequest)?;
-            if trailer
-              .split("\r\n")
-              .any(|line| !line.is_empty() && !line.contains(':'))
-            {
-              return Err(StatusCode::BadRequest);
+            let trailer_lines: Vec<&str> = trailer.split("\r\n").collect();
+            if trailer_lines.len() > limits.max_headers {
+              return Err(StatusCode::RequestHeaderFieldsTooLarge);
+            }
+            for line in trailer_lines {
+              if line.is_empty() {
+                continue;
+              }
+              let (name, _) = parse_header_line(line)?;
+              if name.eq_ignore_ascii_case("content-length")
+                || name.eq_ignore_ascii_case("transfer-encoding")
+                || name.eq_ignore_ascii_case("host")
+              {
+                return Err(StatusCode::BadRequest);
+              }
             }
             cursor + trailer_len + 4
           };
@@ -283,12 +453,20 @@ macro_rules! create_async_parse_stream {
       } else {
         Some(std::time::Instant::now())
       };
+      let mut body_started = None;
 
       loop {
+        if started.is_none() && !buffer.is_empty() {
+          started = Some(std::time::Instant::now());
+        }
+        if body_started.is_none() && buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+          body_started = Some(std::time::Instant::now());
+        }
+
         match crate::core::request::take_framed_request(buffer, limits, false) {
           Ok(Some(raw)) => {
             let (request, early) =
-              crate::core::request::Request::parse_raw_async(raw, routes, file_bases).await;
+              crate::core::request::Request::parse_raw_async(raw, routes, file_bases, limits).await;
             return crate::core::request::StreamRead::Ready(request, early);
           }
           Ok(None) => {}
@@ -299,20 +477,12 @@ macro_rules! create_async_parse_stream {
           }
         }
 
-        let wait = if let Some(started_at) = started {
-          let Some(total_left) = limits.request_timeout.checked_sub(started_at.elapsed()) else {
-            return crate::core::request::StreamRead::Error(
-              crate::core::request::error_response(
-                crate::core::status_code::StatusCode::RequestTimeout,
-              ),
-            );
-          };
-          std::cmp::min(limits.idle_timeout, total_left)
-        } else if keep_alive {
-          limits.keep_alive_timeout
-        } else {
-          limits.idle_timeout
-        };
+        let wait = crate::core::request::request_read_timeout(
+          limits,
+          started,
+          body_started,
+          keep_alive,
+        );
 
         if wait.is_zero() {
           return if started.is_some() {
@@ -372,7 +542,7 @@ macro_rules! create_async_parse_stream {
             match crate::core::request::take_framed_request(buffer, limits, true) {
               Ok(Some(raw)) => {
                 let (request, early) =
-                  crate::core::request::Request::parse_raw_async(raw, routes, file_bases).await;
+                  crate::core::request::Request::parse_raw_async(raw, routes, file_bases, limits).await;
                 return crate::core::request::StreamRead::Ready(request, early);
               }
               Ok(None) => {
@@ -406,7 +576,7 @@ macro_rules! create_async_parse_stream {
             match crate::core::request::take_framed_request(buffer, limits, true) {
               Ok(Some(raw)) => {
                 let (request, early) =
-                  crate::core::request::Request::parse_raw_async(raw, routes, file_bases).await;
+                  crate::core::request::Request::parse_raw_async(raw, routes, file_bases, limits).await;
                 return crate::core::request::StreamRead::Ready(request, early);
               }
               Ok(None) => {
@@ -612,11 +782,19 @@ impl Request {
     } else {
       Some(Instant::now())
     };
+    let mut body_started = None;
 
     loop {
+      if started.is_none() && !buffer.is_empty() {
+        started = Some(Instant::now());
+      }
+      if body_started.is_none() && buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+        body_started = Some(Instant::now());
+      }
+
       match take_framed_request(buffer, limits, false) {
         Ok(Some(raw)) => {
-          let (request, early) = Self::parse_raw_sync(raw, routes, file_bases);
+          let (request, early) = Self::parse_raw_sync(raw, routes, file_bases, limits);
           let _ = stream.set_read_timeout(None);
           return StreamRead::Ready(request, early);
         }
@@ -627,17 +805,7 @@ impl Request {
         }
       }
 
-      let wait = if let Some(started_at) = started {
-        let Some(total_left) = limits.request_timeout.checked_sub(started_at.elapsed()) else {
-          let _ = stream.set_read_timeout(None);
-          return StreamRead::Error(error_response(StatusCode::RequestTimeout));
-        };
-        std::cmp::min(limits.idle_timeout, total_left)
-      } else if keep_alive {
-        limits.keep_alive_timeout
-      } else {
-        limits.idle_timeout
-      };
+      let wait = request_read_timeout(limits, started, body_started, keep_alive);
 
       if wait.is_zero() {
         let _ = stream.set_read_timeout(None);
@@ -660,7 +828,7 @@ impl Request {
 
           match take_framed_request(buffer, limits, true) {
             Ok(Some(raw)) => {
-              let (request, early) = Self::parse_raw_sync(raw, routes, file_bases);
+              let (request, early) = Self::parse_raw_sync(raw, routes, file_bases, limits);
               return StreamRead::Ready(request, early);
             }
             Ok(None) => return StreamRead::Error(error_response(StatusCode::BadRequest)),
@@ -684,7 +852,7 @@ impl Request {
 
           match take_framed_request(buffer, limits, true) {
             Ok(Some(raw)) => {
-              let (request, early) = Self::parse_raw_sync(raw, routes, file_bases);
+              let (request, early) = Self::parse_raw_sync(raw, routes, file_bases, limits);
               return StreamRead::Ready(request, early);
             }
             Ok(None) => return StreamRead::Error(error_response(StatusCode::RequestTimeout)),
@@ -704,8 +872,9 @@ impl Request {
     raw: Vec<u8>,
     routes: &HashMap<(Rt, String), RouteEntry>,
     file_bases: &[String],
+    limits: &RequestLimits,
   ) -> (Self, Option<Response>) {
-    match Self::parse_raw_only(raw, routes) {
+    match Self::parse_raw_only(raw, routes, limits) {
       Ok(mut request) => {
         let early = request.route_sync(routes, file_bases);
         (request, early)
@@ -719,8 +888,9 @@ impl Request {
     raw: Vec<u8>,
     routes: &HashMap<(Rt, String), RouteEntry>,
     file_bases: &[String],
+    limits: &RequestLimits,
   ) -> (Self, Option<Response>) {
-    match Self::parse_raw_only(raw, routes) {
+    match Self::parse_raw_only(raw, routes, limits) {
       Ok(mut request) => {
         let early = request.route_async(routes, file_bases).await;
         (request, early)
@@ -732,6 +902,7 @@ impl Request {
   fn parse_raw_only(
     raw: Vec<u8>,
     routes: &HashMap<(Rt, String), RouteEntry>,
+    limits: &RequestLimits,
   ) -> Result<Self, Response> {
     let separator = raw
       .windows(4)
@@ -755,11 +926,18 @@ impl Request {
       headers: vec![],
       body: Vec::new().into(),
     })?;
-    let parts: Vec<&str> = request_line.split_whitespace().collect();
-
-    if parts.len() != 3 {
+    let parts: Vec<&str> = request_line.split(' ').collect();
+    if request_line.len() > limits.request_line_bytes
+      || parts.len() != 3
+      || parts.iter().any(|part| part.is_empty())
+      || request_line.bytes().any(|byte| byte.is_ascii_control() || byte == b'\t')
+    {
       return Err(Response {
-        status: StatusCode::BadRequest,
+        status: if request_line.len() > limits.request_line_bytes {
+          StatusCode::UriTooLong
+        } else {
+          StatusCode::BadRequest
+        },
         headers: vec![],
         body: Vec::new().into(),
       });
@@ -787,31 +965,45 @@ impl Request {
       });
     }
 
-    const MAX_URI: usize = 2000;
-    if path_str.len() > MAX_URI {
+    if path_str.len() > limits.uri_bytes {
       return Err(Response {
         status: StatusCode::UriTooLong,
         headers: vec![],
         body: Vec::new().into(),
       });
     }
+    if path_str.contains('#') {
+      return Err(Response {
+        status: StatusCode::BadRequest,
+        headers: vec![],
+        body: Vec::new().into(),
+      });
+    }
 
-    let headers = lines
-      .filter_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        Some((name.to_string(), value.trim_start().to_string()))
-      })
-      .collect();
+    let (headers, _) = parse_request_headers(head, limits).map_err(|status| Response {
+      status,
+      headers: vec![],
+      body: Vec::new().into(),
+    })?;
 
-    let mut path = path_str.to_string();
+    let mut raw_path = path_str;
     let mut params = HashMap::new();
-    let query = if let Some(position) = path.find('?') {
-      let query = path[position + 1..].to_string();
-      path.truncate(position);
+    let query = if let Some(position) = raw_path.find('?') {
+      let query = decode_percent_once(&raw_path[position + 1..]).map_err(|status| Response {
+        status,
+        headers: vec![],
+        body: Vec::new().into(),
+      })?;
+      raw_path = &raw_path[..position];
       Some(query)
     } else {
       None
     };
+    let path = decode_percent_once(raw_path).map_err(|status| Response {
+      status,
+      headers: vec![],
+      body: Vec::new().into(),
+    })?;
 
     for (method, route_path) in routes.keys() {
       if *method == RequestType::from_str(method_str) {
@@ -997,10 +1189,10 @@ mod request_tests {
 
   #[test]
   fn preserves_binary_request_body() {
-    let mut raw = b"POST /binary HTTP/1.1\r\nContent-Length: 4\r\n\r\n".to_vec();
+    let mut raw = b"POST /binary HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\n".to_vec();
     raw.extend_from_slice(&[0x00, 0xff, 0x01, 0x02]);
 
-    let request = Request::parse_raw_only(raw, &HashMap::new()).expect("valid request");
+    let request = Request::parse_raw_only(raw, &HashMap::new(), &RequestLimits::default()).expect("valid request");
 
     assert_eq!(request.body, vec![0x00, 0xff, 0x01, 0x02]);
     assert!(request.body_text().is_err());
@@ -1008,36 +1200,102 @@ mod request_tests {
 
   #[test]
   fn rejects_ambiguous_body_framing() {
-    let duplicate = "POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\n";
-    assert_eq!(extract_body_headers(duplicate), Err(StatusCode::BadRequest));
+    let duplicate = "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\n";
+    assert_eq!(parse_request_headers(duplicate, &RequestLimits::default()).map(|(_, framing)| framing), Err(StatusCode::BadRequest));
 
-    let mixed = "POST / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n";
-    assert_eq!(extract_body_headers(mixed), Err(StatusCode::BadRequest));
+    let mixed = "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n";
+    assert_eq!(parse_request_headers(mixed, &RequestLimits::default()).map(|(_, framing)| framing), Err(StatusCode::BadRequest));
+  }
+
+  #[test]
+  fn rejects_invalid_headers_and_host_cardinality() {
+    let limits = RequestLimits::default();
+    for raw in [
+      "GET / HTTP/1.1\r\n\r\n",
+      "GET / HTTP/1.1\r\nHost: one\r\nHost: two\r\n\r\n",
+      "GET / HTTP/1.1\r\nHost: one\r\nInvalid Header: value\r\n\r\n",
+      "GET / HTTP/1.1\r\nHost: one\r\n folded: value\r\n\r\n",
+    ] {
+      assert_eq!(parse_request_headers(raw, &limits), Err(StatusCode::BadRequest));
+    }
+  }
+
+  #[test]
+  fn preserves_duplicate_non_framing_headers() {
+    let raw = "GET / HTTP/1.1\r\nHost: localhost\r\nX-Tag: one\r\nX-Tag: two\r\n\r\n";
+    let (headers, framing) = parse_request_headers(raw, &RequestLimits::default()).expect("valid headers");
+
+    assert_eq!(framing, BodyFraming::None);
+    assert_eq!(headers.iter().filter(|(name, _)| name == "X-Tag").count(), 2);
+  }
+
+  #[test]
+  fn enforces_configured_request_line_uri_and_header_count_limits() {
+    let mut limits = RequestLimits::default();
+    limits.request_line_bytes = 12;
+    let mut buffer = b"GET /too-long HTTP/1.1\r\nHost: localhost\r\n\r\n".to_vec();
+    assert_eq!(take_framed_request(&mut buffer, &limits, false), Err(StatusCode::UriTooLong));
+
+    limits = RequestLimits::default();
+    limits.uri_bytes = 4;
+    let mut buffer = b"GET /long HTTP/1.1\r\nHost: localhost\r\n\r\n".to_vec();
+    assert_eq!(take_framed_request(&mut buffer, &limits, false), Err(StatusCode::UriTooLong));
+
+    limits = RequestLimits::default();
+    limits.max_headers = 1;
+    let mut buffer = b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Test: yes\r\n\r\n".to_vec();
+    assert_eq!(take_framed_request(&mut buffer, &limits, false), Err(StatusCode::RequestHeaderFieldsTooLarge));
+  }
+
+  #[test]
+  fn decodes_path_and_query_once_and_rejects_bad_escapes() {
+    assert_eq!(decode_percent_once("/a%20b/%252F").expect("valid escapes"), "/a b/%2F");
+    assert_eq!(decode_percent_once("/bad%2").err(), Some(StatusCode::BadRequest));
+    assert_eq!(decode_percent_once("/bad%GG").err(), Some(StatusCode::BadRequest));
+  }
+
+  #[test]
+  fn configures_separate_read_deadlines_and_connection_idle_timeout() {
+    let limits = RequestLimits::default();
+    assert_eq!(limits.max_headers, 100);
+    assert_eq!(limits.request_line_bytes, 10 * 1024);
+    assert_eq!(limits.uri_bytes, 8 * 1024);
+    assert_eq!(limits.header_read_timeout, std::time::Duration::from_secs(10));
+    assert_eq!(limits.body_read_timeout, std::time::Duration::from_secs(30));
+    assert_eq!(limits.idle_timeout, std::time::Duration::from_secs(60));
+
+    let now = std::time::Instant::now();
+    assert!(request_read_timeout(&limits, Some(now), None, false) <= limits.header_read_timeout);
+    assert!(request_read_timeout(&limits, Some(now), Some(now), false) <= limits.body_read_timeout);
+    assert_eq!(
+      request_read_timeout(&limits, None, None, true),
+      limits.keep_alive_timeout
+    );
   }
 
   #[test]
   fn decodes_chunked_body_and_preserves_pipelined_request() {
-    let mut buffer = b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\nGET /next HTTP/1.1\r\n\r\n".to_vec();
+    let mut buffer = b"POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\nGET /next HTTP/1.1\r\nHost: localhost\r\n\r\n".to_vec();
     let limits = RequestLimits::default();
 
     let raw = take_framed_request(&mut buffer, &limits, false)
       .expect("valid framing")
       .expect("complete request");
-    let request = Request::parse_raw_only(raw, &HashMap::new()).expect("valid request");
+    let request = Request::parse_raw_only(raw, &HashMap::new(), &RequestLimits::default()).expect("valid request");
 
     assert_eq!(request.body, b"Wikipedia");
-    assert_eq!(buffer, b"GET /next HTTP/1.1\r\n\r\n");
+    assert_eq!(buffer, b"GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n");
   }
 
   #[test]
   fn supports_chunk_extensions_and_trailers() {
-    let mut buffer = b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3;foo=bar\r\nabc\r\n0\r\nX-Test: yes\r\n\r\n".to_vec();
+    let mut buffer = b"POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n3;foo=bar\r\nabc\r\n0\r\nX-Test: yes\r\n\r\n".to_vec();
     let limits = RequestLimits::default();
 
     let raw = take_framed_request(&mut buffer, &limits, false)
       .expect("valid framing")
       .expect("complete request");
-    let request = Request::parse_raw_only(raw, &HashMap::new()).expect("valid request");
+    let request = Request::parse_raw_only(raw, &HashMap::new(), &RequestLimits::default()).expect("valid request");
 
     assert_eq!(request.body, b"abc");
     assert!(buffer.is_empty());
@@ -1045,15 +1303,15 @@ mod request_tests {
 
   #[test]
   fn rejects_unsupported_transfer_coding() {
-    let raw = "POST / HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n";
-    assert_eq!(extract_body_headers(raw), Err(StatusCode::NotImplemented));
+    let raw = "POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: gzip, chunked\r\n\r\n";
+    assert_eq!(parse_request_headers(raw, &RequestLimits::default()).map(|(_, framing)| framing), Err(StatusCode::BadRequest));
   }
 
   #[test]
   fn enforces_chunked_body_limit() {
     let mut limits = RequestLimits::default();
     limits.body_bytes = 3;
-    let mut buffer = b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntest\r\n0\r\n\r\n".to_vec();
+    let mut buffer = b"POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntest\r\n0\r\n\r\n".to_vec();
 
     assert_eq!(
       take_framed_request(&mut buffer, &limits, false),

@@ -32,17 +32,23 @@ async fn demo(_req: &Request) -> Response {
 async fn main() {
   let mut srv = Server::new("127.0.0.1:7878").await.unwrap();
 
-  // srv.set_body_limit(8 * 1024 * 1024);
+  // srv.set_request_line_limit(10 * 1024);
+  // srv.set_uri_limit(8 * 1024);
+  // srv.set_max_headers(100);
   // srv.set_header_limit(64 * 1024);
-  // srv.set_idle_timeout(std::time::Duration::from_millis(500));
-  // srv.set_req_timeout(std::time::Duration::from_secs(30));
-  // srv.set_keep_alive(std::time::Duration::from_secs(3));
+  // srv.set_body_limit(8 * 1024 * 1024);
+  // srv.set_header_read_timeout(std::time::Duration::from_secs(10));
+  // srv.set_body_read_timeout(std::time::Duration::from_secs(30));
+  // srv.set_idle_timeout(std::time::Duration::from_secs(60));
+  // srv.set_keep_alive(std::time::Duration::from_secs(60));
   // srv.set_max_requests(20);
 
   srv.routes([route!("/", Rt::GET, demo)]);
   srv.run().await;
 }
 ```
+
+The server applies secure defaults for request-line and URI lengths, header count and size, body size, request-reading timeouts, and connection idle time. Override individual limits with the setters when a deployment needs different bounds.
 
 Routes can be registered together without changing the underlying router:
 

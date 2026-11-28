@@ -67,6 +67,26 @@ impl<L> GenericServer<L> {
     self.limits.header_bytes = bytes;
   }
 
+  pub fn set_request_line_limit(&mut self, bytes: usize) {
+    self.limits.request_line_bytes = bytes;
+  }
+
+  pub fn set_uri_limit(&mut self, bytes: usize) {
+    self.limits.uri_bytes = bytes;
+  }
+
+  pub fn set_max_headers(&mut self, count: usize) {
+    self.limits.max_headers = count;
+  }
+
+  pub fn set_header_read_timeout(&mut self, timeout: Duration) {
+    self.limits.header_read_timeout = timeout;
+  }
+
+  pub fn set_body_read_timeout(&mut self, timeout: Duration) {
+    self.limits.body_read_timeout = timeout;
+  }
+
   pub fn set_idle_timeout(&mut self, timeout: Duration) {
     self.limits.idle_timeout = timeout;
   }

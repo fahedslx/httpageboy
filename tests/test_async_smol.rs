@@ -47,7 +47,13 @@ async fn regular_server_definition() -> Server {
 }
 
 async fn strict_server_definition() -> Server {
-  common_server_definition(STRICT_SERVER_URL).await
+  let mut server = common_server_definition(STRICT_SERVER_URL).await;
+  server.set_request_line_limit(128);
+  server.set_uri_limit(64);
+  server.set_max_headers(2);
+  server.set_header_read_timeout(std::time::Duration::from_secs(1));
+  server.set_body_read_timeout(std::time::Duration::from_secs(1));
+  server
 }
 
 async fn create_test_server() -> Server {
@@ -206,7 +212,7 @@ test_case! {
   #[smol_test]
   async test test_home {
     boot_regular().await;
-    let request = b"GET / HTTP/1.1\r\n\r\n";
+    let request = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"home";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -215,7 +221,7 @@ test_case! {
   #[smol_test]
   async test test_get {
     boot_regular().await;
-    let request = b"GET /test HTTP/1.1\r\n\r\n";
+    let request = b"GET /test HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"get";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -224,7 +230,7 @@ test_case! {
   #[smol_test]
   async test test_get_with_query {
     boot_regular().await;
-    let request = b"GET /test?foo=bar&baz=qux HTTP/1.1\r\n\r\n";
+    let request = b"GET /test?foo=bar&baz=qux HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"get";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -233,7 +239,7 @@ test_case! {
   #[smol_test]
   async test test_get_no_content_length {
     boot_regular().await;
-    let request = b"GET /test HTTP/1.1\r\n\r\n";
+    let request = b"GET /test HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"get";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -242,7 +248,7 @@ test_case! {
   #[smol_test]
   async test test_get_with_content_length_matching_body {
     boot_regular().await;
-    let request = b"GET /test HTTP/1.1\r\nContent-Length: 4\r\n\r\nping";
+    let request = b"GET /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nping";
     let expected = b"get";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -251,7 +257,7 @@ test_case! {
   #[smol_test]
   async test test_get_with_content_length_smaller_than_body {
     boot_regular().await;
-    let request = b"GET /test HTTP/1.1\r\nContent-Length: 1\r\n\r\npong";
+    let request = b"GET /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\npong";
     let expected = b"get";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -260,7 +266,7 @@ test_case! {
   #[smol_test]
   async test test_get_with_content_length_larger_than_body {
     boot_regular().await;
-    let request = b"GET /test HTTP/1.1\r\nContent-Length: 10\r\n\r\nhi";
+    let request = b"GET /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\nhi";
     let expected = b"HTTP/1.1 400 Bad Request";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -269,7 +275,7 @@ test_case! {
   #[smol_test]
   async test test_post {
     boot_regular().await;
-    let request = b"POST /test HTTP/1.1\r\n\r\nmueve tu cuerpo";
+    let request = b"POST /test HTTP/1.1\r\nHost: localhost\r\n\r\nmueve tu cuerpo";
     let expected = b"Method: POST\nUri: /test\nParams: {}\nBody: \"mueve tu cuerpo\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -278,7 +284,7 @@ test_case! {
   #[smol_test]
   async test test_post_without_content_length_empty_body {
     boot_regular().await;
-    let request = b"POST /test HTTP/1.1\r\n\r\n";
+    let request = b"POST /test HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"Method: POST\nUri: /test\nParams: {}\nBody: \"\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -287,7 +293,7 @@ test_case! {
   #[smol_test]
   async test test_post_with_query {
     boot_regular().await;
-    let request = b"POST /test?foo=bar HTTP/1.1\r\n\r\nmueve tu cuerpo";
+    let request = b"POST /test?foo=bar HTTP/1.1\r\nHost: localhost\r\n\r\nmueve tu cuerpo";
     let expected = b"Method: POST\nUri: /test\nParams: {\"foo\": \"bar\"}\nBody: \"mueve tu cuerpo\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -296,7 +302,7 @@ test_case! {
   #[smol_test]
   async test test_post_with_content_length {
     boot_regular().await;
-    let request = b"POST /test HTTP/1.1\r\nContent-Length: 15\r\n\r\nmueve tu cuerpo";
+    let request = b"POST /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 15\r\n\r\nmueve tu cuerpo";
     let expected = b"Method: POST\nUri: /test\nParams: {}\nBody: \"mueve tu cuerpo\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -305,7 +311,7 @@ test_case! {
   #[smol_test]
   async test test_post_with_params {
     boot_regular().await;
-    let request = b"POST /test/hola/que?param4=hoy&param3=hace HTTP/1.1\r\n\r\nmueve tu cuerpo";
+    let request = b"POST /test/hola/que?param4=hoy&param3=hace HTTP/1.1\r\nHost: localhost\r\n\r\nmueve tu cuerpo";
     let expected =
       b"Method: POST\nUri: /test/hola/que\nParams: {\"param1\": \"hola\", \"param2\": \"que\", \"param3\": \"hace\", \"param4\": \"hoy\"}\nBody: \"mueve tu cuerpo\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
@@ -315,7 +321,7 @@ test_case! {
   #[smol_test]
   async test test_post_with_incomplete_path_params {
     boot_regular().await;
-    let request = b"POST /test/hola HTTP/1.1\r\n\r\nmueve tu cuerpo";
+    let request = b"POST /test/hola HTTP/1.1\r\nHost: localhost\r\n\r\nmueve tu cuerpo";
     let expected = b"Method: POST\nUri: /test/hola\nParams: {\"param1\": \"hola\"}\nBody: \"mueve tu cuerpo\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -324,7 +330,7 @@ test_case! {
   #[smol_test]
   async test test_post_without_content_length_body {
     boot_regular().await;
-    let request = b"POST /test HTTP/1.1\r\n\r\nbody";
+    let request = b"POST /test HTTP/1.1\r\nHost: localhost\r\n\r\nbody";
     let expected = b"Method: POST\nUri: /test\nParams: {}\nBody: \"body\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -333,7 +339,7 @@ test_case! {
   #[smol_test]
   async test test_post_with_matching_content_length {
     boot_regular().await;
-    let request = b"POST /test HTTP/1.1\r\nContent-Length: 4\r\n\r\nbody";
+    let request = b"POST /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nbody";
     let expected = b"Method: POST\nUri: /test\nParams: {}\nBody: \"body\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -342,7 +348,7 @@ test_case! {
   #[smol_test]
   async test test_post_with_smaller_content_length {
     boot_regular().await;
-    let request = b"POST /test HTTP/1.1\r\nContent-Length: 2\r\n\r\nbody";
+    let request = b"POST /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\nbody";
     let expected = b"Method: POST\nUri: /test\nParams: {}\nBody: \"bo\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -351,7 +357,7 @@ test_case! {
   #[smol_test]
   async test test_post_with_larger_content_length {
     boot_regular().await;
-    let request = b"POST /test HTTP/1.1\r\nContent-Length: 10\r\n\r\nbody";
+    let request = b"POST /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\nbody";
     let expected = b"HTTP/1.1 400 Bad Request";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -360,7 +366,7 @@ test_case! {
   #[smol_test]
   async test test_put {
     boot_regular().await;
-    let request = b"PUT /test HTTP/1.1\r\n\r\nmueve tu cuerpo";
+    let request = b"PUT /test HTTP/1.1\r\nHost: localhost\r\n\r\nmueve tu cuerpo";
     let expected = b"Method: PUT\nUri: /test\nParams: {}\nBody: \"mueve tu cuerpo\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -369,7 +375,7 @@ test_case! {
   #[smol_test]
   async test test_put_without_content_length {
     boot_regular().await;
-    let request = b"PUT /test HTTP/1.1\r\n\r\nput";
+    let request = b"PUT /test HTTP/1.1\r\nHost: localhost\r\n\r\nput";
     let expected = b"Method: PUT\nUri: /test\nParams: {}\nBody: \"put\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -378,7 +384,7 @@ test_case! {
   #[smol_test]
   async test test_put_with_matching_content_length {
     boot_regular().await;
-    let request = b"PUT /test HTTP/1.1\r\nContent-Length: 3\r\n\r\nput";
+    let request = b"PUT /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\nput";
     let expected = b"Method: PUT\nUri: /test\nParams: {}\nBody: \"put\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -387,7 +393,7 @@ test_case! {
   #[smol_test]
   async test test_put_with_smaller_content_length {
     boot_regular().await;
-    let request = b"PUT /test HTTP/1.1\r\nContent-Length: 1\r\n\r\nput";
+    let request = b"PUT /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\nput";
     let expected = b"Method: PUT\nUri: /test\nParams: {}\nBody: \"p\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -396,7 +402,7 @@ test_case! {
   #[smol_test]
   async test test_put_with_larger_content_length {
     boot_regular().await;
-    let request = b"PUT /test HTTP/1.1\r\nContent-Length: 8\r\n\r\nput";
+    let request = b"PUT /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 8\r\n\r\nput";
     let expected = b"HTTP/1.1 400 Bad Request";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -405,7 +411,7 @@ test_case! {
   #[smol_test]
   async test test_patch {
     boot_regular().await;
-    let request = b"PATCH /test HTTP/1.1\r\n\r\npatch";
+    let request = b"PATCH /test HTTP/1.1\r\nHost: localhost\r\n\r\npatch";
     let expected = b"Method: PATCH\nUri: /test\nParams: {}\nBody: \"patch\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -414,7 +420,7 @@ test_case! {
   #[smol_test]
   async test test_head {
     boot_regular().await;
-    let request = b"HEAD /test HTTP/1.1\r\n\r\n";
+    let request = b"HEAD /test HTTP/1.1\r\nHost: localhost\r\n\r\n";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     let response = run_regular(request, b"HTTP/1.1 200 OK").await;
     assert!(!response.ends_with("\r\n\r\nhead"), "{response}");
@@ -423,7 +429,7 @@ test_case! {
   #[smol_test]
   async test test_options {
     boot_regular().await;
-    let request = b"OPTIONS /test HTTP/1.1\r\n\r\n";
+    let request = b"OPTIONS /test HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"options";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -432,7 +438,7 @@ test_case! {
   #[smol_test]
   async test test_connect {
     boot_regular().await;
-    let request = b"CONNECT /test HTTP/1.1\r\n\r\n";
+    let request = b"CONNECT /test HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"connect";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -441,7 +447,7 @@ test_case! {
   #[smol_test]
   async test test_trace {
     boot_regular().await;
-    let request = b"TRACE /test HTTP/1.1\r\n\r\n";
+    let request = b"TRACE /test HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"trace";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -450,7 +456,7 @@ test_case! {
   #[smol_test]
   async test test_query_with_body {
     boot_regular().await;
-    let request = b"QUERY /query HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello";
+    let request = b"QUERY /query HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhello";
     let expected = b"query:hello";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -459,7 +465,7 @@ test_case! {
   #[smol_test]
   async test test_query_without_content_length {
     boot_regular().await;
-    let request = b"QUERY /query HTTP/1.1\r\n\r\nhello";
+    let request = b"QUERY /query HTTP/1.1\r\nHost: localhost\r\n\r\nhello";
     let expected = b"query:hello";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -468,7 +474,7 @@ test_case! {
   #[smol_test]
   async test test_delete {
     boot_regular().await;
-    let request = b"DELETE /test HTTP/1.1\r\n\r\n";
+    let request = b"DELETE /test HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"delete";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -477,7 +483,7 @@ test_case! {
   #[smol_test]
   async test test_delete_no_content_length {
     boot_regular().await;
-    let request = b"DELETE /test HTTP/1.1\r\n\r\n";
+    let request = b"DELETE /test HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"delete";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -486,7 +492,7 @@ test_case! {
   #[smol_test]
   async test test_delete_with_content_length_matching_body {
     boot_regular().await;
-    let request = b"DELETE /test HTTP/1.1\r\nContent-Length: 4\r\n\r\nping";
+    let request = b"DELETE /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nping";
     let expected = b"delete";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -495,7 +501,7 @@ test_case! {
   #[smol_test]
   async test test_delete_with_content_length_smaller_than_body {
     boot_regular().await;
-    let request = b"DELETE /test HTTP/1.1\r\nContent-Length: 1\r\n\r\nping";
+    let request = b"DELETE /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\nping";
     let expected = b"delete";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -504,7 +510,7 @@ test_case! {
   #[smol_test]
   async test test_delete_with_content_length_larger_than_body {
     boot_regular().await;
-    let request = b"DELETE /test HTTP/1.1\r\nContent-Length: 20\r\n\r\nping";
+    let request = b"DELETE /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\nping";
     let expected = b"HTTP/1.1 400 Bad Request";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -513,7 +519,7 @@ test_case! {
   #[smol_test]
   async test test_strict_mode_without_content_length {
     boot_strict().await;
-    let request = b"POST /test HTTP/1.1\r\n\r\npayload";
+    let request = b"POST /test HTTP/1.1\r\nHost: localhost\r\n\r\npayload";
     let expected = b"Method: POST\nUri: /test\nParams: {}\nBody: \"payload\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_strict(request, expected).await;
@@ -522,7 +528,7 @@ test_case! {
   #[smol_test]
   async test test_strict_mode_with_content_length {
     boot_strict().await;
-    let request = b"POST /test HTTP/1.1\r\nContent-Length: 7\r\n\r\npayload";
+    let request = b"POST /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 7\r\n\r\npayload";
     let expected = b"Method: POST\nUri: /test\nParams: {}\nBody: \"payload\"";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_strict(request, expected).await;
@@ -531,7 +537,7 @@ test_case! {
   #[smol_test]
   async test test_strict_mode_get_without_content_length {
     boot_strict().await;
-    let request = b"GET /test HTTP/1.1\r\n\r\n";
+    let request = b"GET /test HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"get";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_strict(request, expected).await;
@@ -549,7 +555,7 @@ test_case! {
   #[smol_test]
   async test test_file_not_found {
     boot_regular().await;
-    let request = b"GET /test.png HTTP/1.1\r\n\r\n";
+    let request = b"GET /test.png HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"HTTP/1.1 404 Not Found";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -558,7 +564,7 @@ test_case! {
   #[smol_test]
   async test test_method_not_allowed {
     boot_regular().await;
-    let request = b"BREW /coffee HTTP/1.1\r\n\r\n";
+    let request = b"BREW /coffee HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"HTTP/1.1 405 Method Not Allowed";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -567,7 +573,7 @@ test_case! {
   #[smol_test]
   async test test_allowed_method_missing_route {
     boot_regular().await;
-    let request = b"TRACE /missing HTTP/1.1\r\n\r\n";
+    let request = b"TRACE /missing HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"HTTP/1.1 404 Not Found";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -604,7 +610,7 @@ test_case! {
   async test test_long_path {
     boot_regular().await;
     let long_path = "/".to_string() + &"a".repeat(10_000);
-    let request = format!("GET {} HTTP/1.1\r\n\r\n", long_path);
+    let request = format!("GET {} HTTP/1.1\r\nHost: localhost\r\n\r\n", long_path);
     let expected = b"HTTP/1.1 414 URI Too Long";
     run_regular(request.as_bytes(), expected).await;
   }
@@ -612,7 +618,7 @@ test_case! {
   #[smol_test]
   async test test_missing_method {
     boot_regular().await;
-    let request = b"/ HTTP/1.1\r\n\r\n";
+    let request = b"/ HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let expected = b"HTTP/1.1 400 Bad Request";
     smol::Timer::after(std::time::Duration::from_millis(100)).await;
     run_regular(request, expected).await;
@@ -621,7 +627,7 @@ test_case! {
   #[smol_test]
   async test test_redirect_with_location_header {
     boot_regular().await;
-    let response = run_regular(b"GET /redirect HTTP/1.1\r\n\r\n", b"HTTP/1.1 307 Temporary Redirect").await;
+    let response = run_regular(b"GET /redirect HTTP/1.1\r\nHost: localhost\r\n\r\n", b"HTTP/1.1 307 Temporary Redirect").await;
     assert!(
       response.contains("Location: https://example.com"),
       "missing Location header: {}",
@@ -637,7 +643,7 @@ test_case! {
   #[smol_test]
   async test test_json_content_type_header {
     boot_regular().await;
-    let response = run_regular(b"GET /json HTTP/1.1\r\n\r\n", br#"{"ok":true}"#).await;
+    let response = run_regular(b"GET /json HTTP/1.1\r\nHost: localhost\r\n\r\n", br#"{"ok":true}"#).await;
     assert!(
       response.contains("Content-Type: application/json"),
       "missing JSON content type: {}",
@@ -653,7 +659,7 @@ test_case! {
   #[smol_test]
   async test test_custom_header_is_serialized {
     boot_regular().await;
-    let response = run_regular(b"GET /custom-header HTTP/1.1\r\n\r\n", b"custom").await;
+    let response = run_regular(b"GET /custom-header HTTP/1.1\r\nHost: localhost\r\n\r\n", b"custom").await;
     assert!(
       response.contains("X-Trace-Id: abc-123"),
       "missing custom header: {}",
@@ -665,5 +671,43 @@ test_case! {
       response
     );
   }
+
+  #[smol_test]
+  async test test_rejects_missing_host {
+    boot_strict().await;
+    let request = b"GET /test HTTP/1.1\r\n\r\n";
+    run_strict(request, b"HTTP/1.1 400 Bad Request").await;
+  }
+
+  #[smol_test]
+  async test test_rejects_malformed_header {
+    boot_strict().await;
+    let request = b"GET /test HTTP/1.1\r\nHost: localhost\r\nBad Header: value\r\n\r\n";
+    run_strict(request, b"HTTP/1.1 400 Bad Request").await;
+  }
+
+  #[smol_test]
+  async test test_rejects_duplicate_content_length {
+    boot_strict().await;
+    let request = b"POST /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n";
+    run_strict(request, b"HTTP/1.1 400 Bad Request").await;
+  }
+
+  #[smol_test]
+  async test test_enforces_configured_header_count {
+    boot_strict().await;
+    let request = b"GET /test HTTP/1.1\r\nHost: localhost\r\nX-A: a\r\nX-B: b\r\n\r\n";
+    run_strict(request, b"HTTP/1.1 431 Request Header Fields Too Large").await;
+  }
+
+  #[smol_test]
+  async test test_enforces_configured_uri_limit {
+    boot_strict().await;
+    let long_path = "/".to_string() + &"a".repeat(65);
+    let request = format!("GET {} HTTP/1.1\r\nHost: localhost\r\n\r\n", long_path);
+    run_strict(request.as_bytes(), b"HTTP/1.1 414 URI Too Long").await;
+  }
+
+
 
 }
