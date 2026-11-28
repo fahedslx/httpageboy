@@ -12,7 +12,7 @@ stages:
   - release-check
   - release
 
-test:
+runtime-tests:
   stage: test
   interruptible: true
   script:
