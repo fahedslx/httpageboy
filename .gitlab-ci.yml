@@ -5,7 +5,7 @@ default:
         if [ -d "$dir" ]; then rm -rf -- "$dir" 2>/dev/null || true; fi
       done
   tags:
-    - eqeqo-vps1
+    - vps1-dev
 
 stages:
   - test
